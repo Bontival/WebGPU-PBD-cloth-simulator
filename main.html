@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<!-- saved from url=(0014)about:internet -->
+<html lang="en">
+<head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+  <meta http-equiv="X-UA-Compatible" content="IE=edge">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Carmen Cincotti - WebGPU Triangle</title>
+  <script type="text/javascript" src="physics.js"></script>
+  <script type="wgsl" id="basicShader">
+fn lookAtLH(eye: vec3f, center: vec3f, up: vec3f) -> mat4x4f {
+    let zAxis = normalize(center - eye);
+    let xAxis = normalize(cross(up, zAxis));
+    let yAxis = cross(zAxis, xAxis);
+    return mat4x4f(
+        vec4f(xAxis.x, yAxis.x, zAxis.x, 0.0),
+        vec4f(xAxis.y, yAxis.y, zAxis.y, 0.0),
+        vec4f(xAxis.z, yAxis.z, zAxis.z, 0.0),
+        vec4f(-dot(xAxis, eye), -dot(yAxis, eye), -dot(zAxis, eye), 1.0)
+    );
+}
+
+struct VertexOut {
+    @builtin(position) position : vec4<f32>,
+    @location(0) color : vec4<f32>,
+};
+
+struct UniformData {
+    model : mat4x4f,
+    eyePos : vec4f,
+    targetPos : vec4f,
+    upDir : vec4f,
+    projection : mat4x4f
+}
+@group(0) @binding(0) var<uniform> uniformData : UniformData;
+
+@vertex
+fn vertex_main(@location(0) position: vec4<f32>,
+            @location(1) color: vec4<f32>) -> VertexOut
+{
+    var output : VertexOut;
+    output.position = uniformData.projection * lookAtLH(uniformData.eyePos.xyz, uniformData.targetPos.xyz, uniformData.upDir.xyz) * uniformData.model * position;
+    output.color = vec4f(color.xyz, 1.0);
+    return output;
+}
+
+@fragment
+fn fragment_main(fragData: VertexOut) -> @location(0) vec4<f32>
+{
+    return fragData.color;
+}
+  </script>
+  <script type="wgsl" id="shaderWireframe">
+fn lookAtLH(eye: vec3f, center: vec3f, up: vec3f) -> mat4x4f {
+    let zAxis = normalize(center - eye);
+    let xAxis = normalize(cross(up, zAxis));
+    let yAxis = cross(zAxis, xAxis);
+    return mat4x4f(
+        vec4f(xAxis.x, yAxis.x, zAxis.x, 0.0),
+        vec4f(xAxis.y, yAxis.y, zAxis.y, 0.0),
+        vec4f(xAxis.z, yAxis.z, zAxis.z, 0.0),
+        vec4f(-dot(xAxis, eye), -dot(yAxis, eye), -dot(zAxis, eye), 1.0)
+    );
+}
+
+struct VertexOut {
+    @builtin(position) position : vec4<f32>,
+    @location(0) color : vec4<f32>,
+};
+
+struct UniformData {
+    model : mat4x4f,
+    eyePos : vec4f,
+    targetPos : vec4f,
+    upDir : vec4f,
+    projection : mat4x4f
+}
+@group(0) @binding(0) var<uniform> uniformData : UniformData;
+
+@vertex
+fn vertex_main(@location(0) position: vec4<f32>,
+            @location(1) color: vec4<f32>) -> VertexOut
+{
+    var output : VertexOut;
+    output.position = uniformData.projection * lookAtLH(uniformData.eyePos.xyz, uniformData.targetPos.xyz, uniformData.upDir.xyz) * uniformData.model * position;
+    output.color = color;
+    return output;
+}
+
+@fragment
+fn fragment_main(fragData: VertexOut) -> @location(0) vec4<f32>
+{
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0); 
+}
+  </script>
+  <script type="wgsl" id="computeShaderIntegration">
+struct Vertex {
+    pos   : vec4<f32>,
+    color : vec4<f32>,
+};
+struct Params {
+    dt: f32,
+    gravity: vec3<f32>,
+    damping: f32,
+    vertexCount: u32,
+};
+
+@group(0) @binding(0) var<storage, read_write> verts : array<Vertex>;
+@group(0) @binding(1) var<storage, read_write> prevVerts : array<Vertex>;
+@group(0) @binding(2) var<uniform> params : Params;
+
+@compute @workgroup_size(64)
+fn integrate(@builtin(global_invocation_id) id: vec3<u32>)
+{
+    let i = id.x;
+    if (i >= params.vertexCount) { return; }
+    if (verts[i].color.w == 0) { return; }
+    let newPos = verts[i].pos.xyz + (verts[i].pos.xyz - prevVerts[i].pos.xyz) * (1.0 - params.damping) + params.gravity * params.dt * params.dt;
+    prevVerts[i].pos = vec4<f32>(verts[i].pos.xyz, prevVerts[i].pos.w);
+    verts[i].pos = vec4<f32>(newPos, verts[i].pos.w);
+}
+  </script>
+  <script type="wgsl" id="computeShaderConstraints">
+struct Vertex {
+    pos   : vec4<f32>,
+    color : vec4<f32>,
+};
+struct Params {
+    springCount: u32,
+    colorPass:  u32,
+};
+struct PerFrameParams {
+    movingVertexIndex: u32,
+    movingVertexNewPosY: f32,
+};
+struct Spring {
+    a: u32,
+    b: u32,
+    rest: f32,
+    color: u32
+};
+
+@group(0) @binding(0) var<storage, read_write> verts : array<Vertex>;
+@group(0) @binding(1) var<storage, read> springs : array<Spring>;
+@group(0) @binding(2) var<uniform> params : Params;
+@group(0) @binding(3) var<uniform> perFrameParams : PerFrameParams;
+
+@compute @workgroup_size(64)
+fn constraints(@builtin(global_invocation_id) id: vec3<u32>)
+{
+    let i = id.x;
+    let springCount = params.springCount;
+    let colorPass = params.colorPass;
+    if (i >= springCount) { return; }
+
+    let spring = springs[i];
+    
+    if (spring.color != colorPass) { return; }
+    
+    let invA = verts[spring.a].color.w;
+    let invB = verts[spring.b].color.w;
+
+    var posA = verts[spring.a].pos.xyz;
+    var posB = verts[spring.b].pos.xyz;
+    
+    var grad = posB - posA;
+    let len = length(grad);
+    grad = normalize(grad);
+
+    if (len < 1e-6) { return; }
+
+    let weight = invA + invB;
+    if (weight == 0.0) { return; }
+
+    let constr = len - spring.rest;
+
+    let wA = invA / weight;
+    let wB = invB / weight;
+    
+    //let stiffness = 0.3;
+    var stiffness = 0.0;
+    if ((spring.color == 4) || (spring.color == 5)) { stiffness = 0.3; } else { stiffness = 0.6; };
+    
+    if (invA > 0.0)
+    {
+        posA += wA * constr * grad * stiffness;
+        verts[spring.a].pos = vec4<f32>(posA, verts[spring.a].pos.w);
+    }
+    else if (spring.a == perFrameParams.movingVertexIndex)
+    {
+        verts[spring.a].pos = vec4<f32>(verts[spring.a].pos.x, perFrameParams.movingVertexNewPosY, verts[spring.a].pos.z, verts[spring.a].pos.w);
+    }
+
+    if (invB > 0.0)
+    {
+        posB -= wB * constr * grad * stiffness;
+        verts[spring.b].pos = vec4<f32>(posB, verts[spring.b].pos.w);
+    }
+    else if (spring.b == perFrameParams.movingVertexIndex)
+    {
+        verts[spring.b].pos = vec4<f32>(verts[spring.b].pos.x, perFrameParams.movingVertexNewPosY, verts[spring.b].pos.z, verts[spring.b].pos.w);
+    }
+}
+  </script>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+    }
+    #mainWindow {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .overlay-control {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 10;
+      font-size: 20px;
+      color: white;
+      text-shadow:
+        -2px -2px 0 black,
+         2px -2px 0 black,
+        -2px  2px 0 black,
+         2px  2px 0 black;
+    }
+    .overlay-control input[type="checkbox"] {
+      transform: scale(1.5);
+      vertical-align: middle;
+      margin-right: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div id="mainWindow">
+    <label class="overlay-control">
+      <input id="gravity-check" type="checkbox" checked/>
+      Gravity
+    </label>
+    <canvas id="canvas-container"></canvas>
+  </div>
+</body>
+</html>
